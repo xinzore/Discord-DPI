@@ -106,7 +106,7 @@ fn download_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
-        .user_agent("DiscordDPI/0.1.0")
+        .user_agent(concat!("DiscordDPI/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(90))
         .build()?)
 }

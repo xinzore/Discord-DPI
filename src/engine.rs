@@ -121,7 +121,14 @@ impl Session {
             );
             sleep(Duration::from_millis(100)).await;
         }
-        let bridge = crate::bridge::Bridge::start(port).await?;
+        let bridge =
+            crate::bridge::Bridge::start_logged(port, Some(&paths.root.join("bridge.log"))).await?;
+        let (api_dns, updater_dns) = tokio::join!(
+            bridge.dns.resolve("discord.com"),
+            bridge.dns.resolve("updates.discord.com")
+        );
+        api_dns.context("Discord API için uygulamaya özel DNS hazırlanamadı.")?;
+        updater_dns.context("Discord güncelleyicisi için uygulamaya özel DNS hazırlanamadı.")?;
         let port = bridge.port;
         let config = crate::routing::config(&root.to_string_lossy(), port)?;
         crate::dependencies::write_file(
@@ -198,6 +205,10 @@ impl Session {
 
     pub fn launch(&self) -> Result<()> {
         discord::launch(&self.root, self.channel)
+    }
+
+    pub fn diagnostics(&self) -> Vec<String> {
+        self.bridge.recent_diagnostics()
     }
 }
 
@@ -323,7 +334,7 @@ pub async fn discord_probe(port: u16) -> Result<String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .proxy(proxy)
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .build()?;
     let response = client
         .get("https://discord.com/api/v10/gateway")
@@ -340,9 +351,88 @@ pub async fn discord_probe(port: u16) -> Result<String> {
     Ok("Discord HTTPS erişimi ByeDPI üzerinden doğrulandı. Gerçek sesli sohbeti Discord'da dene; bu test uygulama yönlendirmesini ölçmez.".into())
 }
 
+pub async fn updater_probe(port: u16) -> Result<String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}"))?)
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let response = client.get("https://updates.discord.com/").send().await?;
+    // The updater host's root can return 404; it still proves DNS, connection
+    // setup, and TLS certificate verification for the updater's own hostname.
+    ensure!(
+        !response.status().is_server_error(),
+        "Güncelleyici sunucusu HTTP {} döndürdü.",
+        response.status()
+    );
+    Ok(format!(
+        "Güncelleyici HTTPS bağlantısı doğrulandı (HTTP {}; kök adresin 404 dönmesi normaldir).",
+        response.status().as_u16()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a native ByeDPI executable and live Discord HTTPS access"]
+    async fn real_discord_https_through_bridge() {
+        let executable = PathBuf::from(
+            std::env::var_os("DISCORD_DPI_TEST_BYEDPI").expect("set DISCORD_DPI_TEST_BYEDPI"),
+        );
+        let cwd = executable.parent().unwrap();
+        let reservation = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let mut args = vec![
+            "--ip".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+        ];
+        args.extend(Profile::Balanced.args());
+        let log =
+            std::env::temp_dir().join(format!("discorddpi-https-test-{}.log", std::process::id()));
+        let _process = ManagedChild::spawn(&executable, &args, cwd, &log).unwrap();
+        sleep(Duration::from_millis(200)).await;
+        let bridge = crate::bridge::Bridge::start(port).await.unwrap();
+        let result = discord_probe(bridge.port).await;
+        assert!(
+            result.is_ok(),
+            "{result:#?}; {:?}",
+            bridge.recent_diagnostics()
+        );
+        updater_probe(bridge.port).await.unwrap();
+        // Reproduce the driver's IP-form CONNECT with intentionally wrong
+        // DNS results. TLS SNI must recover both hosts while certificate
+        // verification remains enabled.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", bridge.port)).unwrap())
+            .resolve("discord.com", "192.0.2.1:443".parse().unwrap())
+            .resolve("updates.discord.com", "192.0.2.2:443".parse().unwrap())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let gateway: serde_json::Value = client
+            .get("https://discord.com/api/v10/gateway")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(gateway["url"].as_str().unwrap().starts_with("wss://"));
+        let updater = client
+            .get("https://updates.discord.com/")
+            .send()
+            .await
+            .unwrap();
+        assert!(!updater.status().is_server_error());
+    }
 
     #[tokio::test]
     async fn refuses_an_unrelated_listener_as_socks() {

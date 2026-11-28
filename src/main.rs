@@ -5,9 +5,11 @@ mod backend;
 mod bridge;
 mod dependencies;
 mod discord;
+mod dns;
 mod engine;
 mod platform;
 mod routing;
+mod tls;
 
 fn main() -> eframe::Result {
     let _instance = platform::single_instance();

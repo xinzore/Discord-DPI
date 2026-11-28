@@ -32,6 +32,7 @@ pub enum Event {
     Busy(bool),
     Ready(bool),
     Running(bool),
+    Reachable(Option<bool>),
 }
 
 pub struct Backend {
@@ -143,10 +144,12 @@ async fn handle(
             log("ByeDPI ve yalnızca Discord klasörüne ait TCP/UDP yönlendirmesi başlatılıyor...");
             let active = Session::start(paths, &root, channel, profile).await?;
             log(
-                "ProxiFyre yönlendirme kuralını yükledi; ByeDPI yerel TCP ve UDP yankı testleri geçti.",
+                "ProxiFyre kuralı yüklendi; yerel TCP/UDP testi geçti. Şimdi Discord API ve güncelleyici HTTPS erişimi sınanıyor.",
             );
             *session = Some(active);
             let _ = events.send(Event::Running(true));
+            let _ = events.send(Event::Reachable(None));
+            verify_access(session.as_ref().unwrap(), events).await?;
             if let Some(active) = session.as_ref() {
                 active.launch()?;
             }
@@ -167,21 +170,18 @@ async fn handle(
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("Önce bağlan."))?;
             active.check()?;
-            engine::local_probe(active.port).await?;
-            log("ByeDPI yerel TCP/UDP testi başarılı.");
-            match engine::discord_probe(active.port).await {
-                Ok(message) => log(&message),
-                Err(error) => {
-                    log(
-                        "Discord HTTPS testi başarısız. Başka strateji dene. Sistem DNS engeli de neden olabilir; bu uygulama Windows'un DNS ayarını değiştirmez.",
-                    );
-                    return Err(error.context("Discord HTTPS erişimi doğrulanamadı."));
-                }
+            let _ = events.send(Event::Reachable(None));
+            if let Err(error) = engine::local_probe(active.port).await {
+                let _ = events.send(Event::Reachable(Some(false)));
+                return Err(error);
             }
+            log("ByeDPI yerel TCP/UDP testi başarılı.");
+            verify_access(active, events).await?;
         }
         Command::Stop => {
             *session = None;
             let _ = events.send(Event::Running(false));
+            let _ = events.send(Event::Reachable(None));
             log(
                 "Yönlendirme durdu. Discord yeni bağlantıları normal ağ üzerinden kurar. Windows Packet Filter kurulu kalır; kaldırmak için Windows Ayarları > Uygulamalar bölümünü kullan.",
             );
@@ -190,6 +190,43 @@ async fn handle(
             std::fs::create_dir_all(&paths.root)?;
             platform::open_folder(&paths.root)?;
         }
+    }
+    Ok(())
+}
+
+async fn verify_access(session: &Session, events: &Sender<Event>) -> Result<()> {
+    let _ = events.send(Event::Log(
+        "Discord API ve güncelleyici: DoH, TCP ve TLS sertifikası kontrol ediliyor...".into(),
+    ));
+    let (gateway, updater) = tokio::join!(
+        engine::discord_probe(session.port),
+        engine::updater_probe(session.port)
+    );
+    let mut failures = Vec::new();
+    for (name, result) in [
+        ("Discord API", gateway),
+        ("Discord güncelleyicisi", updater),
+    ] {
+        match result {
+            Ok(message) => {
+                let _ = events.send(Event::Log(message));
+            }
+            Err(error) => {
+                let message = format!("{name}: {error:#}");
+                let _ = events.send(Event::Log(message.clone()));
+                failures.push(message);
+            }
+        }
+    }
+    let _ = events.send(Event::Reachable(Some(failures.is_empty())));
+    if !failures.is_empty() {
+        for line in session.diagnostics() {
+            let _ = events.send(Event::Log(line));
+        }
+        anyhow::bail!(
+            "Motorlar açık, fakat Discord erişimi doğrulanamadı. bridge.log ayrıntıları günlükte gösterildi. {}",
+            failures.join("; ")
+        );
     }
     Ok(())
 }

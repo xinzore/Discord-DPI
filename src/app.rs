@@ -20,6 +20,7 @@ pub struct DiscordDpiApp {
     profile: Profile,
     ready: bool,
     running: bool,
+    reachable: Option<bool>,
     busy: bool,
     error: Option<String>,
     logs: VecDeque<String>,
@@ -42,7 +43,7 @@ impl DiscordDpiApp {
         Self {
             backend: Backend::new(paths.clone()), _instance: instance, startup_error,
             channel: Channel::Stable, root: Channel::Stable.default_root(), profile: Profile::default(),
-            ready: false, running: false, busy: false, error: None,
+            ready: false, running: false, reachable: None, busy: false, error: None,
             logs: VecDeque::from(["Hazırla ile bileşenleri indir. Sürücü kurulumundan sonra Discord'u tamamen kapatıp bağlan.".into()]), paths,
         }
     }
@@ -83,6 +84,7 @@ impl eframe::App for DiscordDpiApp {
                 }
                 Event::Ready(ready) => self.ready = ready,
                 Event::Running(running) => self.running = running,
+                Event::Reachable(reachable) => self.reachable = reachable,
                 Event::Busy(busy) => self.busy = busy,
             }
         }
@@ -101,7 +103,9 @@ impl eframe::App for DiscordDpiApp {
                 ui.add_space(4.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     let (status, color) = if self.busy { ("İşlem sürüyor…", Color32::from_rgb(245, 195, 90)) }
-                        else if self.running { ("Yönlendirme çalışıyor", Color32::from_rgb(90, 210, 150)) }
+                        else if self.running && self.reachable == Some(true) { ("Discord HTTPS erişimi doğrulandı", Color32::from_rgb(90, 210, 150)) }
+                        else if self.running && self.reachable == Some(false) { ("Motorlar açık · Discord erişimi başarısız", Color32::from_rgb(245, 195, 90)) }
+                        else if self.running { ("Motorlar açık · erişim doğrulanmadı", Color32::from_rgb(245, 195, 90)) }
                         else { ("Durduruldu", Color32::GRAY) };
                     ui.horizontal(|ui| {
                         let (area, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -165,7 +169,8 @@ impl eframe::App for DiscordDpiApp {
                 egui::CollapsingHeader::new("Bağlantı hakkında").show(ui, |ui| {
                     ui.label("Mesajlar, ses/görüntü trafiği ve kurulu güncelleyici aynı Discord klasörü kuralıyla yönlendirilir. Diğer uygulamalar için yönlendirme kuralı oluşturulmaz.");
                     ui.label("Standart kullanıcı modunda çalışır; yönetici olarak açılmış Discord ve süreç sahibinin bulunamadığı bağlantılar kapsama girmeyebilir. Discord'u normal kullanıcı olarak aç.");
-                    ui.label("Windows'un ortak DNS sorguları doğrudan gider. DNS engeli varsa erişim yine başarısız olabilir. Bu sürüm tüm Discord trafiği için sızıntı önleme garantisi vermez.");
+                    ui.label("Discord HTTPS hedefleri uygulamaya özel DoH ile çözülür. Güncelleyiciden IP olarak gelen HTTPS hedefleri TLS ClientHello alan adıyla düzeltilir; TLS şifrelemesi ve sertifika denetimi korunur. Windows'un ortak DNS ayarı değişmez.");
+                    ui.label("Windows DNS'i hiç adres döndürmezse uygulama bağlantıyı başlatamayabilir. Gizli SNI (ECH), TLS dışı bağlantılar ve klasör dışındaki süreçler bu düzeltmenin kapsamına girmez.");
                     ui.label("ByeDPI bir uzak VPN değildir. UDP yönlendirmesi tek başına sesli sohbet engelinin aşılacağını garanti etmez; sonuç servis sağlayıcıya bağlıdır.");
                     ui.label("Durdurmak motorları kapatır; Windows Packet Filter sürücüsü kurulu kalır. Sürücüyü Windows Ayarları > Uygulamalar'dan kaldırabilirsin.");
                 });
@@ -179,7 +184,7 @@ impl eframe::App for DiscordDpiApp {
                         for line in &self.logs { ui.label(RichText::new(line).monospace().size(11.0)); }
                     });
                 });
-                ui.small(format!("ByeDPI {BYEDPI_VERSION} · ProxiFyre {PROXIFYRE_VERSION} · Discord DPI 0.1.0"));
+                ui.small(format!("ByeDPI {BYEDPI_VERSION} · ProxiFyre {PROXIFYRE_VERSION} · Discord DPI {}", env!("CARGO_PKG_VERSION")));
                 ui.small(self.paths.root.display().to_string());
             });
         });
