@@ -2,9 +2,11 @@
 
 Windows 10/11 **x64** için küçük, Türkçe bir Rust masaüstü arayüzü. [ByeDPI](https://github.com/hufrea/byedpi) ile [ProxiFyre](https://github.com/wiresock/proxifyre) bileşenlerini yönetir. Discord'un kurulu uygulama ve güncelleyici süreçlerini TCP/UDP üzerinden yerel SOCKS5 proxy'ye yönlendirir.
 
-**0.1.2:** Telefon denemesinde çalışan konum 1 için ek TLS kaydı bölmesi olmayan **Split (1)** ve **Out-of-band (1)** profilleri eklendi. Varsayılan Split (1). Önceki "Basit bölme" seçeneği, yaptığı ek işlemi belirtmek için "Split + TLS kaydı" olarak adlandırıldı. Bağlantı testi artık gerçek Windows güncelleme manifestini ve manifestteki CDN dosyasından ilk 64 KiB'yi sınar; kök adresten gelen HTTP 404 başarı sayılmaz. Normal TLS ve TLS 1.2 sonuçları ayrı tutulur.
+**0.1.3:** Varsayılan **Uyumluluk (Split 5)** profili, TLS başlığının 5. baytından TCP bölmesi ve 3 ms gönderim bekleme aralığı kullanır. Konum 1 ile TLS 1.2 manifest isteğinin takıldığı geliştirme ortamında, yeni profille hem normal TLS hem TLS 1.2 üzerinden manifest ve CDN'den 64 KiB indirme testleri geçti. ProxiFyre'nin IP hedefli bağlantı biçimi de iki TLS türünde sınandı. Bu sonuçlar gerçek Windows Discord güncellemesinin tamamlandığı anlamına gelmez; Windows üzerindeki son doğrulama ayrıca yapılmalıdır.
 
-0.1.0/0.1.1'den geçerken eski uygulamayı **Durdur** ile kapat, Discord'dan tamamen çık ve 0.1.2 paketindeki `discord-dpi.exe` dosyasını aç. ByeDPI/ProxiFyre sürümleri aynı olduğundan sürücü kurulumunu tekrarlaman gerekmez.
+Önceki **Split (1)** ve **Out-of-band (1)** seçenekleri korunur. "Split + TLS kaydı", eski "Basit bölme" profilidir. Bağlantı testi gerçek güncelleme manifestini ve CDN indirmesini sınar; kök adresten gelen HTTP 404 başarı sayılmaz.
+
+0.1.0/0.1.1/0.1.2'den geçerken eski uygulamayı **Durdur** ile kapat, Discord'dan tamamen çık ve 0.1.3 paketindeki `discord-dpi.exe` dosyasını aç. ByeDPI/ProxiFyre sürümleri aynı olduğundan sürücü kurulumunu tekrarlaman gerekmez.
 
 0.1.1'de eklenen uygulamaya özel DoH ve TLS/SNI hedef düzeltmesi korunur. Sistem DNS'i ve hosts dosyası değiştirilmez; TLS sertifika denetimi açık kalır.
 
@@ -21,11 +23,12 @@ Windows 10/11 **x64** için küçük, Türkçe bir Rust masaüstü arayüzü. [B
 
 ## Strateji seçimi
 
-Superonline denemesinde önce **Split (1)**, sonuç alınmazsa **Durdur** → Discord'dan tamamen çık → **Out-of-band (1)** ile yeniden bağlan. Türk Telekom mobil bağlantısında önceki **Dengeli** seçeneği de kullanılabilir. Operatörler ve Windows/Android TCP uygulamaları farklı davranabildiğinden telefondaki sonucun Windows'ta aynı olacağı garanti değildir.
+Superonline denemesinde **Uyumluluk (Split 5)** ile başla. Strateji değiştirmeden önce **Durdur** → Discord'dan tamamen çık adımlarını uygula. Türk Telekom mobil bağlantısında önceki **Dengeli** seçeneği de kullanılabilir. Aynı konum 1 ayarının Android ve Windows'ta aynı sonucu vermesi beklenmemelidir; TLS istemcisi, işletim sistemi ve ağ davranışı farklı olabilir.
 
 | Seçenek | ByeDPI parametreleri | Ek TLS kaydı bölmesi |
 | --- | --- | --- |
-| Split (1), varsayılan | `--split 1` | Kapalı |
+| Uyumluluk (Split 5), varsayılan | `--split 5 --wait-send --await-int 3` | Kapalı |
+| Split (1) | `--split 1` | Kapalı |
 | Out-of-band (1) | `--oob 1 --oob-data a` | Kapalı |
 | Dengeli | `--split 1 --disorder 3+s --mod-http=h,d --auto=torst --tlsrec 1+s` | Açık |
 | Split + TLS kaydı | `--split 1 --tlsrec 1+s` | Açık |
@@ -66,7 +69,7 @@ Windows'ta Rust stable (1.88+) ve Visual Studio C++ Build Tools ile:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
-Çıktı: `dist\discord-dpi-0.1.2-windows-x64.zip` (ayrıca `discord-dpi-windows-x64.zip` kopyası). Son kullanıcıda Rust veya WebView2 gerekmez. Ağ bileşenleri ilk kullanımda ayrıca indirilir.
+Çıktı: `dist\discord-dpi-0.1.3-windows-x64.zip` (ayrıca `discord-dpi-windows-x64.zip` kopyası). Son kullanıcıda Rust veya WebView2 gerekmez. Ağ bileşenleri ilk kullanımda ayrıca indirilir.
 
 Geliştirme ve test:
 
@@ -82,16 +85,16 @@ Resmi Windows arşivlerini indirip SHA-256 değerlerini doğrulayan isteğe bağ
 cargo test --locked official_windows_payloads -- --ignored
 ```
 
-Yerel işletim sistemine ait ByeDPI ikilisiyle beş stratejide gerçek TCP/UDP yankı testi:
+Yerel işletim sistemine ait ByeDPI ikilisiyle altı stratejide gerçek TCP/UDP yankı testi:
 
 ```sh
 DISCORD_DPI_TEST_BYEDPI=/absolute/path/to/ciadpi cargo test --locked real_byedpi -- --ignored
 ```
 
-Canlı Discord API/manifest/CDN testi; hem SOCKS alan adı hem de kasıtlı yanlış IP ile başlatılan TLS/SNI bağlantılarını denetler. Varsayılan canlı test Split (1) kullanır; `DISCORD_DPI_TEST_PROFILE=oob`, `balanced`, `split-tls` veya `disorder` ile başka yöntem seçilebilir:
+Canlı Discord API/manifest/CDN testi; hem SOCKS alan adı hem de kasıtlı yanlış IP ile başlatılan TLS/SNI bağlantılarını normal TLS ve TLS 1.2 ile denetler. Varsayılan canlı test Uyumluluk (Split 5) kullanır; `DISCORD_DPI_TEST_PROFILE=header`, `split`, `oob`, `balanced`, `split-tls` veya `disorder` ile yöntem seçilebilir. `DISCORD_DPI_REQUIRE_FULL_TLS=1`, kısmi sonucu test başarısı olarak kabul etmez:
 
 ```sh
-DISCORD_DPI_TEST_BYEDPI=/absolute/path/to/ciadpi cargo test --locked real_discord_https -- --ignored
+DISCORD_DPI_TEST_BYEDPI=/absolute/path/to/ciadpi DISCORD_DPI_REQUIRE_FULL_TLS=1 cargo test --locked real_discord_https -- --ignored
 ```
 
 Canlı test sonuçları mevcut ağdaki erişime bağlıdır. TLS 1.2 veya CDN erişimi kısmen başarısız olabilir; bu yüzden kısmi sonuç tam başarı olarak gösterilmez. Superonline üzerinde gerçek Windows Discord güncelleme/ses akışının çalıştığı henüz doğrulanmış değildir.

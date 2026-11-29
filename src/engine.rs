@@ -18,6 +18,7 @@ use tokio::{
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Profile {
     #[default]
+    HeaderSplit,
     PlainSplit,
     OutOfBand,
     Balanced,
@@ -26,7 +27,8 @@ pub enum Profile {
 }
 
 impl Profile {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::HeaderSplit,
         Self::PlainSplit,
         Self::OutOfBand,
         Self::Balanced,
@@ -35,6 +37,7 @@ impl Profile {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::HeaderSplit => "Uyumluluk (Split 5)",
             Self::PlainSplit => "Split (1)",
             Self::OutOfBand => "Out-of-band (1)",
             Self::Balanced => "Dengeli",
@@ -44,6 +47,7 @@ impl Profile {
     }
     fn args(self) -> Vec<String> {
         let args: &[&str] = match self {
+            Self::HeaderSplit => &["--split", "5", "--wait-send", "--await-int", "3"],
             Self::PlainSplit => &["--split", "1"],
             Self::OutOfBand => &["--oob", "1", "--oob-data", "a"],
             Self::Balanced => &[
@@ -64,6 +68,7 @@ impl Profile {
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::HeaderSplit => "TLS başlığından bölme, konum 5; gönderim bekleme aralığı 3 ms.",
             Self::PlainSplit => "Split, konum 1. Ek TLS kaydı bölmesi kapalı.",
             Self::OutOfBand => "Out-of-band, konum 1 ve OOB verisi a. Ek TLS kaydı bölmesi kapalı.",
             Self::Balanced => "Önceki Dengeli profil; TCP/TLS bölme ve alternatif sıralama.",
@@ -400,11 +405,13 @@ mod tests {
             port.to_string(),
         ];
         let profile = match std::env::var("DISCORD_DPI_TEST_PROFILE").as_deref() {
+            Ok("header") => Profile::HeaderSplit,
+            Ok("split") => Profile::PlainSplit,
             Ok("oob") => Profile::OutOfBand,
             Ok("balanced") => Profile::Balanced,
             Ok("split-tls") => Profile::Split,
             Ok("disorder") => Profile::Disorder,
-            _ => Profile::PlainSplit,
+            _ => Profile::default(),
         };
         eprintln!(
             "Live profile: {} ({})",
@@ -427,34 +434,50 @@ mod tests {
             .await
             .unwrap();
         eprintln!("{}", update_result.message);
+        if std::env::var_os("DISCORD_DPI_REQUIRE_FULL_TLS").is_some() {
+            assert!(
+                update_result.complete,
+                "Both TLS variants must complete manifest and CDN probes: {}",
+                update_result.message
+            );
+        }
         // Reproduce the driver's IP-form CONNECT with intentionally wrong
         // DNS results. TLS SNI must recover both hosts while certificate
         // verification remains enabled.
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .proxy(reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", bridge.port)).unwrap())
-            .resolve("discord.com", "192.0.2.1:443".parse().unwrap())
-            .resolve("updates.discord.com", "192.0.2.2:443".parse().unwrap())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap();
-        let gateway: serde_json::Value = client
-            .get("https://discord.com/api/v10/gateway")
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert!(gateway["url"].as_str().unwrap().starts_with("wss://"));
-        let updater = client
-            .get(crate::updater::manifest_url(Channel::Stable))
-            .send()
-            .await
-            .unwrap();
-        assert!(updater.status().is_success());
+        for tls12 in [false, true] {
+            let mut builder = reqwest::Client::builder()
+                .no_proxy()
+                .proxy(reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", bridge.port)).unwrap())
+                .resolve("discord.com", "192.0.2.1:443".parse().unwrap())
+                .resolve("updates.discord.com", "192.0.2.2:443".parse().unwrap())
+                .timeout(Duration::from_secs(30));
+            if tls12 {
+                builder = builder.max_tls_version(reqwest::tls::Version::TLS_1_2);
+            }
+            let client = builder.build().unwrap();
+            let gateway: serde_json::Value = client
+                .get("https://discord.com/api/v10/gateway")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(gateway["url"].as_str().unwrap().starts_with("wss://"));
+            let updater: serde_json::Value = client
+                .get(crate::updater::manifest_url(Channel::Stable))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(updater["full"]["url"].as_str().is_some());
+        }
     }
 
     #[tokio::test]
