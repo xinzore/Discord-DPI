@@ -26,13 +26,22 @@ pub enum Command {
     OpenFolder,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum AccessState {
+    #[default]
+    Pending,
+    Verified,
+    Partial,
+    Failed,
+}
+
 pub enum Event {
     Log(String),
     Error(String),
     Busy(bool),
     Ready(bool),
     Running(bool),
-    Reachable(Option<bool>),
+    Reachable(AccessState),
 }
 
 pub struct Backend {
@@ -72,11 +81,13 @@ impl Backend {
                             let _ = sender.send(Event::Busy(false));
                         }
                         _ = ticker.tick() => {
-                            if let Some(active) = &mut session
-                                && let Err(error) = active.check() {
-                                session = None;
-                                let _ = sender.send(Event::Running(false));
-                                let _ = sender.send(Event::Error(error.to_string()));
+                            if let Some(active) = &mut session {
+                                for line in active.new_diagnostics() { let _ = sender.send(Event::Log(line)); }
+                                if let Err(error) = active.check() {
+                                    session = None;
+                                    let _ = sender.send(Event::Running(false));
+                                    let _ = sender.send(Event::Error(error.to_string()));
+                                }
                             }
                         }
                     }
@@ -142,14 +153,19 @@ async fn handle(
         } => {
             anyhow::ensure!(session.is_none(), "Yönlendirme zaten çalışıyor.");
             log("ByeDPI ve yalnızca Discord klasörüne ait TCP/UDP yönlendirmesi başlatılıyor...");
+            log(&format!(
+                "Strateji: {} · {}",
+                profile.label(),
+                profile.command_line()
+            ));
             let active = Session::start(paths, &root, channel, profile).await?;
             log(
-                "ProxiFyre kuralı yüklendi; yerel TCP/UDP testi geçti. Şimdi Discord API ve güncelleyici HTTPS erişimi sınanıyor.",
+                "ProxiFyre kuralı yüklendi; yerel TCP/UDP testi geçti. Şimdi API, güncelleme manifesti ve CDN indirmesi sınanıyor.",
             );
             *session = Some(active);
             let _ = events.send(Event::Running(true));
-            let _ = events.send(Event::Reachable(None));
-            verify_access(session.as_ref().unwrap(), events).await?;
+            let _ = events.send(Event::Reachable(AccessState::Pending));
+            verify_access(session.as_mut().unwrap(), events).await?;
             if let Some(active) = session.as_ref() {
                 active.launch()?;
             }
@@ -170,9 +186,9 @@ async fn handle(
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("Önce bağlan."))?;
             active.check()?;
-            let _ = events.send(Event::Reachable(None));
+            let _ = events.send(Event::Reachable(AccessState::Pending));
             if let Err(error) = engine::local_probe(active.port).await {
-                let _ = events.send(Event::Reachable(Some(false)));
+                let _ = events.send(Event::Reachable(AccessState::Failed));
                 return Err(error);
             }
             log("ByeDPI yerel TCP/UDP testi başarılı.");
@@ -181,7 +197,7 @@ async fn handle(
         Command::Stop => {
             *session = None;
             let _ = events.send(Event::Running(false));
-            let _ = events.send(Event::Reachable(None));
+            let _ = events.send(Event::Reachable(AccessState::Pending));
             log(
                 "Yönlendirme durdu. Discord yeni bağlantıları normal ağ üzerinden kurar. Windows Packet Filter kurulu kalır; kaldırmak için Windows Ayarları > Uygulamalar bölümünü kullan.",
             );
@@ -194,35 +210,49 @@ async fn handle(
     Ok(())
 }
 
-async fn verify_access(session: &Session, events: &Sender<Event>) -> Result<()> {
+async fn verify_access(session: &mut Session, events: &Sender<Event>) -> Result<()> {
     let _ = events.send(Event::Log(
-        "Discord API ve güncelleyici: DoH, TCP ve TLS sertifikası kontrol ediliyor...".into(),
+        "API ve güncelleme: manifest ve CDN'den 64 KiB indirme, normal TLS ve TLS 1.2 ile sınanıyor...".into(),
     ));
     let (gateway, updater) = tokio::join!(
         engine::discord_probe(session.port),
-        engine::updater_probe(session.port)
+        crate::updater::probe(session.port, session.channel)
     );
     let mut failures = Vec::new();
-    for (name, result) in [
-        ("Discord API", gateway),
-        ("Discord güncelleyicisi", updater),
-    ] {
-        match result {
-            Ok(message) => {
-                let _ = events.send(Event::Log(message));
-            }
-            Err(error) => {
-                let message = format!("{name}: {error:#}");
-                let _ = events.send(Event::Log(message.clone()));
-                failures.push(message);
-            }
+    let mut complete = true;
+    match gateway {
+        Ok(message) => {
+            let _ = events.send(Event::Log(message));
+        }
+        Err(error) => {
+            let message = format!("Discord API: {error:#}");
+            let _ = events.send(Event::Log(message.clone()));
+            failures.push(message);
         }
     }
-    let _ = events.send(Event::Reachable(Some(failures.is_empty())));
-    if !failures.is_empty() {
-        for line in session.diagnostics() {
-            let _ = events.send(Event::Log(line));
+    match updater {
+        Ok(report) => {
+            complete = report.complete;
+            let _ = events.send(Event::Log(report.message));
         }
+        Err(error) => {
+            let message = format!("Discord güncelleyicisi: {error:#}");
+            let _ = events.send(Event::Log(message.clone()));
+            failures.push(message);
+        }
+    }
+    let state = if !failures.is_empty() {
+        AccessState::Failed
+    } else if complete {
+        AccessState::Verified
+    } else {
+        AccessState::Partial
+    };
+    let _ = events.send(Event::Reachable(state));
+    for line in session.new_diagnostics() {
+        let _ = events.send(Event::Log(line));
+    }
+    if !failures.is_empty() {
         anyhow::bail!(
             "Motorlar açık, fakat Discord erişimi doğrulanamadı. bridge.log ayrıntıları günlükte gösterildi. {}",
             failures.join("; ")

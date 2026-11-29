@@ -2,9 +2,11 @@
 
 Windows 10/11 **x64** için küçük, Türkçe bir Rust masaüstü arayüzü. [ByeDPI](https://github.com/hufrea/byedpi) ile [ProxiFyre](https://github.com/wiresock/proxifyre) bileşenlerini yönetir. Discord'un kurulu uygulama ve güncelleyici süreçlerini TCP/UDP üzerinden yerel SOCKS5 proxy'ye yönlendirir.
 
-**0.1.1 düzeltmesi:** Discord hedefleri artık uygulamaya özel DNS over HTTPS (DoH) ile çözülür. Windows'un DNS'inden engel adresi gelmiş olsa bile, güncelleyicinin HTTPS bağlantısındaki TLS ClientHello alan adı kullanılarak doğru hedef seçilir. Sistem DNS'i ve hosts dosyası değiştirilmez; TLS sertifika denetimi açık kalır. Yalnızca motorların başlaması yeşil bağlantı durumu için yeterli değildir: Discord API ve güncelleyici HTTPS testleri de geçmelidir.
+**0.1.2:** Telefon denemesinde çalışan konum 1 için ek TLS kaydı bölmesi olmayan **Split (1)** ve **Out-of-band (1)** profilleri eklendi. Varsayılan Split (1). Önceki "Basit bölme" seçeneği, yaptığı ek işlemi belirtmek için "Split + TLS kaydı" olarak adlandırıldı. Bağlantı testi artık gerçek Windows güncelleme manifestini ve manifestteki CDN dosyasından ilk 64 KiB'yi sınar; kök adresten gelen HTTP 404 başarı sayılmaz. Normal TLS ve TLS 1.2 sonuçları ayrı tutulur.
 
-0.1.0'dan geçerken eski uygulamayı **Durdur** ile kapat, Discord'dan tamamen çık ve 0.1.1 paketindeki `discord-dpi.exe` dosyasını aç. ByeDPI/ProxiFyre sürümleri aynı olduğundan sürücü kurulumunu tekrarlaman gerekmez.
+0.1.0/0.1.1'den geçerken eski uygulamayı **Durdur** ile kapat, Discord'dan tamamen çık ve 0.1.2 paketindeki `discord-dpi.exe` dosyasını aç. ByeDPI/ProxiFyre sürümleri aynı olduğundan sürücü kurulumunu tekrarlaman gerekmez.
+
+0.1.1'de eklenen uygulamaya özel DoH ve TLS/SNI hedef düzeltmesi korunur. Sistem DNS'i ve hosts dosyası değiştirilmez; TLS sertifika denetimi açık kalır.
 
 ## Kullanım
 
@@ -12,10 +14,24 @@ Windows 10/11 **x64** için küçük, Türkçe bir Rust masaüstü arayüzü. [B
 2. **Hazırla**: ByeDPI 0.17.3 ve ProxiFyre 2.7.0 resmi GitHub sürümlerinden indirilir. Arşivlerin ve çalıştırılacak dosyaların sabit SHA-256 değerleri doğrulanır.
 3. **Sürücü kurulumu**: Resmi ProxiFyre x64 kurucusu açılır. Windows izin penceresini ve kurulum adımlarını tamamla. Kurucu Windows Packet Filter ve Visual C++ çalışma zamanını gerektiğinde yükler; .NET Framework 4.7.2+ gerekir. İstenirse Windows'u yeniden başlat. ProxiFyre'nin ayrıca kurulan arayüzünde yönlendirme başlatma; motorları bu uygulama yönetecek.
 4. Discord açıksa sistem tepsisinden **tamamen çık**. Discord / PTB / Canary sürümünü seç. Farklı konuma kurduysan `Update.exe` dosyasını içeren kurulum klasörünü belirt.
-5. **Bağlan ve Discord'u aç**. Uygulama yerel motorları, Discord gateway API'sini ve güncelleyici HTTPS sunucusunu sınadıktan sonra Discord'u açar. Test başarısızsa motorlar açık kalır; ayrıntılar günlüğe yazılır ve Discord otomatik açılmaz. Bu pencereyi açık tut.
+5. **Bağlan ve Discord'u aç**. Yerel motorlar, Discord API, gerçek güncelleme manifesti ve CDN indirmesi sınanır. API ve en az bir TLS denemesindeki güncelleme indirmesi geçerse Discord açılır. İki TLS denemesi de geçerse yeşil, yalnız biri geçerse "Kısmi test" ile sarı durum gösterilir. İkisi de başarısızsa motorlar açık kalır; ayrıntılar günlüğe yazılır ve Discord otomatik açılmaz. Bu pencereyi açık tut.
 6. Gerekirse **Bağlantıyı test et**. Gerçek ses/görüntü görüşmesini ayrıca Discord içinde dene. Erişim yoksa durdurup başka strateji seç.
 
 **Durdur** ve pencerenin kapatılması, bu uygulamanın başlattığı ProxiFyre ve ByeDPI süreçlerini kapatır. Discord yeni bağlantılar için normal ağı kullanır. Sürücü kurulu kalır. Tam kaldırma için Windows Ayarları → Uygulamalar'dan ProxiFyre ve Windows Packet Filter'ı kaldır; başka bir yazılım aynı sürücüyü kullanıyorsa bunu dikkate al. Uygulamanın dosyaları `%LOCALAPPDATA%\DiscordDPI` altındadır.
+
+## Strateji seçimi
+
+Superonline denemesinde önce **Split (1)**, sonuç alınmazsa **Durdur** → Discord'dan tamamen çık → **Out-of-band (1)** ile yeniden bağlan. Türk Telekom mobil bağlantısında önceki **Dengeli** seçeneği de kullanılabilir. Operatörler ve Windows/Android TCP uygulamaları farklı davranabildiğinden telefondaki sonucun Windows'ta aynı olacağı garanti değildir.
+
+| Seçenek | ByeDPI parametreleri | Ek TLS kaydı bölmesi |
+| --- | --- | --- |
+| Split (1), varsayılan | `--split 1` | Kapalı |
+| Out-of-band (1) | `--oob 1 --oob-data a` | Kapalı |
+| Dengeli | `--split 1 --disorder 3+s --mod-http=h,d --auto=torst --tlsrec 1+s` | Açık |
+| Split + TLS kaydı | `--split 1 --tlsrec 1+s` | Açık |
+| Alternatif sıralama | `--disorder 1 --auto=torst --tlsrec 1+s` | Açık |
+
+İki operatörü karşılaştırırken yalnızca test edilen bağlantı etkin olsun: Superonline testinde USB internet paylaşımını kapat; mobil testte bilgisayarın diğer internet bağlantısını ayır. İki bağdaştırıcı da bağlıyken Windows farklı bağlantılar için farklı yollar seçebilir.
 
 ## Kapsam
 
@@ -39,7 +55,7 @@ Discord'a ait SOCKS alan adı istekleri, Cloudflare'ın sabit IP'li HTTPS uçlar
 - **DNS:** ProxiFyre'nin sistem genelindeki DNS proxy politikası kapalıdır (`dns.mode = Direct`). DoH düzeltmesi yalnızca bu köprüye gelen Discord bağlantıları için uygulanır. Windows DNS'i NXDOMAIN döndürür ve istemci hiç bağlantı açmazsa, açık SNI bulunmazsa (ör. ECH) veya trafik TLS dışındaysa bu yöntem yeterli olmayabilir. UDP paketlerindeki sayısal hedefler SNI taşımaz ve DNS düzeltmesi uygulanmaz. DoH uçlarına erişim de gereklidir. [ProxiFyre DNS açıklaması](https://github.com/wiresock/proxifyre/blob/v2.7.0/docs/configuration.md#dns-routing).
 - **Süreç kapsamı:** ProxiFyre `--allow-not-admin` ile standart kullanıcı modunda çalışır. Yönetici olarak çalıştırılmış, korumalı veya sahibi bulunamayan süreçler doğrudan gidebilir. Discord'u normal kullanıcı olarak çalıştır. İndirilen ilk Discord kurucusu veya kurulum klasörü dışından çalışan bir yardımcı süreç kapsama girmez. [Resmi açıklama](https://github.com/wiresock/proxifyre/blob/v2.7.0/docs/configuration.md#optional-unelevated-console-mode).
 - **UDP ve engel türü:** UDP paketlerini SOCKS5 üzerinden taşımak, her operatörde ses/görüntü engelinin aşılacağını garanti etmez. ByeDPI yerel bir DPI aracıdır; çıkış IP'sini değiştiren uzak VPN değildir. ProxiFyre'nin parçalanmış IPv6 UDP paketleri gibi [ek sınırlamaları](https://github.com/wiresock/proxifyre/blob/v2.7.0/docs/configuration.md#protocols-and-address-families) vardır. Bu bir sızıntı önleme aracı değildir.
-- **Testlerin anlamı:** Başlatmada ProxiFyre günlüğünden kuralın yüklenmesi ve motorun çalışması kontrol edilir. Yerel TCP/UDP yankı testi gerçek ByeDPI SOCKS5 bağlantıları kurar; aynı UDP oturumundan birden fazla hedefe gidip ilk hedefe dönmeyi de denetler. API testi geçerli bir gateway yanıtını, güncelleyici testi `updates.discord.com` sunucusuna sertifikası doğrulanmış HTTPS erişimini ölçer (kök adreste HTTP 404 normaldir). Bunlar sürücünün gerçek Discord sürecini yakaladığını veya güncelleme indirmesinin/sesli görüşmenin tamamlandığını kanıtlamaz.
+- **Testlerin anlamı:** Yerel TCP/UDP yankı testi gerçek ByeDPI SOCKS5 bağlantıları ve UDP hedef değişikliklerini denetler. Güncelleme testi seçilen Discord kanalının gerçek `distributions/app/manifests/latest` JSON'unu ve belirtilen CDN'den 64 KiB veriyi normal TLS ve TLS 1.2 ile okur; büyük paketin tamamı indirilmez veya çalıştırılmaz. API + iki güncelleme denemesi geçerse yeşil; API + tek güncelleme denemesi geçerse sarı "Kısmi test" gösterilir. Bunlar gerçek Discord güncellemesinin/sesli görüşmesinin tamamlandığını kanıtlamaz. Günlükte "Uygulama TLS isteği köprüde görüldü (IP/SNI)" satırları gerçek IP hedefli akışları ayırt etmeye yardım eder; bir akışın görülmesi güncellemenin tamamlandığı anlamına gelmez.
 - **Platform:** Linux'ta arayüz incelenebilir ve testler çalıştırılabilir. Windows yönlendirme işlevleri devre dışıdır. ARM64 ve 32 bit paket yoktur. Gerçek Windows üzerinde sürücü, Discord güncellemesi, ses/görüntü ve diğer uygulamalardaki trafik ayrıca doğrulanmalıdır. Anti-cheat uyumluluğu için garanti verilmez.
 
 ## Derleme
@@ -50,7 +66,7 @@ Windows'ta Rust stable (1.88+) ve Visual Studio C++ Build Tools ile:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
-Çıktı: `dist\discord-dpi-0.1.1-windows-x64.zip` (ayrıca `discord-dpi-windows-x64.zip` kopyası). Son kullanıcıda Rust veya WebView2 gerekmez. Ağ bileşenleri ilk kullanımda ayrıca indirilir.
+Çıktı: `dist\discord-dpi-0.1.2-windows-x64.zip` (ayrıca `discord-dpi-windows-x64.zip` kopyası). Son kullanıcıda Rust veya WebView2 gerekmez. Ağ bileşenleri ilk kullanımda ayrıca indirilir.
 
 Geliştirme ve test:
 
@@ -66,21 +82,21 @@ Resmi Windows arşivlerini indirip SHA-256 değerlerini doğrulayan isteğe bağ
 cargo test --locked official_windows_payloads -- --ignored
 ```
 
-Yerel işletim sistemine ait ByeDPI ikilisiyle üç stratejide gerçek TCP/UDP yankı testi:
+Yerel işletim sistemine ait ByeDPI ikilisiyle beş stratejide gerçek TCP/UDP yankı testi:
 
 ```sh
 DISCORD_DPI_TEST_BYEDPI=/absolute/path/to/ciadpi cargo test --locked real_byedpi -- --ignored
 ```
 
-Canlı Discord API/güncelleyici testi; hem SOCKS alan adı hem de kasıtlı yanlış IP ile başlatılan TLS/SNI bağlantılarını denetler:
+Canlı Discord API/manifest/CDN testi; hem SOCKS alan adı hem de kasıtlı yanlış IP ile başlatılan TLS/SNI bağlantılarını denetler. Varsayılan canlı test Split (1) kullanır; `DISCORD_DPI_TEST_PROFILE=oob`, `balanced`, `split-tls` veya `disorder` ile başka yöntem seçilebilir:
 
 ```sh
 DISCORD_DPI_TEST_BYEDPI=/absolute/path/to/ciadpi cargo test --locked real_discord_https -- --ignored
 ```
 
-Bu test Linux'ta, sistem DNS'i Discord için bir engel adresi döndürürken geçti. Windows üzerindeki sürücü yakalaması ve gerçek Discord güncelleme/ses akışı henüz ayrıca doğrulanmalıdır.
+Canlı test sonuçları mevcut ağdaki erişime bağlıdır. TLS 1.2 veya CDN erişimi kısmen başarısız olabilir; bu yüzden kısmi sonuç tam başarı olarak gösterilmez. Superonline üzerinde gerçek Windows Discord güncelleme/ses akışının çalıştığı henüz doğrulanmış değildir.
 
-Hata durumunda **Günlük → Kopyala** son köprü ayrıntılarını da içerir. **Dosyaları aç** ile `%LOCALAPPDATA%\DiscordDPI\bridge.log` dosyasına ulaşılır. Bu günlük hedef alan adlarını/IP'leri ve bağlantı hatalarını içerir; TLS içerikleri ve mesajlar kaydedilmez. Her bağlantı oturumunda yenilenir ve dosyaya yazma 2 MiB ile sınırlıdır.
+**Günlük → Kopyala** seçilen stratejiyi, TLS/CDN test sonuçlarını ve çalışma sırasında köprüye gelen yeni hedefleri içerir. **Dosyaları aç** ile `%LOCALAPPDATA%\DiscordDPI\bridge.log` dosyasına ulaşılır. Günlük hedef alan adlarını/IP'leri ve bağlantı hatalarını içerir; TLS içerikleri ve mesajlar kaydedilmez. Her bağlantı oturumunda yenilenir ve dosyaya yazma 2 MiB ile sınırlıdır.
 
 ## Lisans
 

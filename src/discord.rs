@@ -32,6 +32,14 @@ impl Channel {
         }
     }
 
+    pub fn release_channel(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Ptb => "ptb",
+            Self::Canary => "canary",
+        }
+    }
+
     pub fn default_root(self) -> String {
         std::env::var_os("LOCALAPPDATA")
             .map(|p| PathBuf::from(p).join(self.folder()).display().to_string())

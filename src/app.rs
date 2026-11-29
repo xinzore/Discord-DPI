@@ -1,5 +1,5 @@
 use crate::{
-    backend::{Backend, Command, Event},
+    backend::{AccessState, Backend, Command, Event},
     dependencies::{BYEDPI_VERSION, PROXIFYRE_VERSION, Paths},
     discord::Channel,
     engine::Profile,
@@ -20,7 +20,7 @@ pub struct DiscordDpiApp {
     profile: Profile,
     ready: bool,
     running: bool,
-    reachable: Option<bool>,
+    reachable: AccessState,
     busy: bool,
     error: Option<String>,
     logs: VecDeque<String>,
@@ -43,7 +43,7 @@ impl DiscordDpiApp {
         Self {
             backend: Backend::new(paths.clone()), _instance: instance, startup_error,
             channel: Channel::Stable, root: Channel::Stable.default_root(), profile: Profile::default(),
-            ready: false, running: false, reachable: None, busy: false, error: None,
+            ready: false, running: false, reachable: AccessState::Pending, busy: false, error: None,
             logs: VecDeque::from(["Hazırla ile bileşenleri indir. Sürücü kurulumundan sonra Discord'u tamamen kapatıp bağlan.".into()]), paths,
         }
     }
@@ -103,8 +103,9 @@ impl eframe::App for DiscordDpiApp {
                 ui.add_space(4.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     let (status, color) = if self.busy { ("İşlem sürüyor…", Color32::from_rgb(245, 195, 90)) }
-                        else if self.running && self.reachable == Some(true) { ("Discord HTTPS erişimi doğrulandı", Color32::from_rgb(90, 210, 150)) }
-                        else if self.running && self.reachable == Some(false) { ("Motorlar açık · Discord erişimi başarısız", Color32::from_rgb(245, 195, 90)) }
+                        else if self.running && self.reachable == AccessState::Verified { ("API / güncelleme / CDN testleri geçti", Color32::from_rgb(90, 210, 150)) }
+                        else if self.running && self.reachable == AccessState::Partial { ("Kısmi test · Discord'da doğrula", Color32::from_rgb(245, 195, 90)) }
+                        else if self.running && self.reachable == AccessState::Failed { ("Motorlar açık · Discord erişimi başarısız", Color32::from_rgb(245, 195, 90)) }
                         else if self.running { ("Motorlar açık · erişim doğrulanmadı", Color32::from_rgb(245, 195, 90)) }
                         else { ("Durduruldu", Color32::GRAY) };
                     ui.horizontal(|ui| {
@@ -145,6 +146,7 @@ impl eframe::App for DiscordDpiApp {
                             for profile in Profile::ALL { ui.selectable_value(&mut self.profile, profile, profile.label()); }
                         });
                     });
+                    ui.small(self.profile.description());
                     egui::CollapsingHeader::new("Discord kurulum klasörü").show(ui, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.root).desired_width(f32::INFINITY));
                         ui.small("Update.exe dosyasını içeren Discord / DiscordPTB / DiscordCanary klasörü.");

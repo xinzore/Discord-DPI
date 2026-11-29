@@ -10,6 +10,7 @@ mod engine;
 mod platform;
 mod routing;
 mod tls;
+mod updater;
 
 fn main() -> eframe::Result {
     let _instance = platform::single_instance();

@@ -30,7 +30,8 @@ pub struct Bridge {
 struct Trace(Arc<Mutex<TraceState>>);
 struct TraceState {
     started: Instant,
-    lines: VecDeque<String>,
+    lines: VecDeque<(u64, String)>,
+    next_id: u64,
     file: Option<std::fs::File>,
     bytes: usize,
 }
@@ -39,6 +40,7 @@ impl Trace {
         Ok(Self(Arc::new(Mutex::new(TraceState {
             started: Instant::now(),
             lines: VecDeque::new(),
+            next_id: 0,
             file: path.map(std::fs::File::create).transpose()?,
             bytes: 0,
         }))))
@@ -56,7 +58,9 @@ impl Trace {
             }
             state.bytes += line.len();
         }
-        state.lines.push_back(line);
+        let id = state.next_id;
+        state.next_id += 1;
+        state.lines.push_back((id, line));
         while state.lines.len() > 40 {
             state.lines.pop_front();
         }
@@ -67,6 +71,7 @@ impl Bridge {
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }
+    #[cfg(test)]
     pub fn recent_diagnostics(&self) -> Vec<String> {
         self.trace
             .0
@@ -77,8 +82,19 @@ impl Bridge {
             .rev()
             .take(8)
             .rev()
-            .cloned()
+            .map(|(_, line)| line.clone())
             .collect()
+    }
+    pub fn diagnostics_since(&self, cursor: &mut u64) -> Vec<String> {
+        let state = self.trace.0.lock().unwrap_or_else(|e| e.into_inner());
+        let lines = state
+            .lines
+            .iter()
+            .filter(|(id, _)| *id >= *cursor)
+            .map(|(_, line)| line.clone())
+            .collect();
+        *cursor = state.next_id;
+        lines
     }
     #[cfg(test)]
     pub async fn start(upstream: u16) -> Result<Self> {
@@ -187,6 +203,11 @@ async fn serve(
                     .await;
                     if let Ok(result) = sniff {
                         host = result?;
+                    }
+                    if let Some(host) = &host {
+                        trace.record(format!(
+                            "Uygulama TLS isteği köprüde görüldü (IP/SNI): {host}:{port}"
+                        ));
                     }
                 }
                 let connection =

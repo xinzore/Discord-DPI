@@ -18,22 +18,34 @@ use tokio::{
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Profile {
     #[default]
+    PlainSplit,
+    OutOfBand,
     Balanced,
     Split,
     Disorder,
 }
 
 impl Profile {
-    pub const ALL: [Self; 3] = [Self::Balanced, Self::Split, Self::Disorder];
+    pub const ALL: [Self; 5] = [
+        Self::PlainSplit,
+        Self::OutOfBand,
+        Self::Balanced,
+        Self::Split,
+        Self::Disorder,
+    ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::PlainSplit => "Split (1)",
+            Self::OutOfBand => "Out-of-band (1)",
             Self::Balanced => "Dengeli",
-            Self::Split => "Basit bölme",
+            Self::Split => "Split + TLS kaydı",
             Self::Disorder => "Alternatif sıralama",
         }
     }
     fn args(self) -> Vec<String> {
         let args: &[&str] = match self {
+            Self::PlainSplit => &["--split", "1"],
+            Self::OutOfBand => &["--oob", "1", "--oob-data", "a"],
             Self::Balanced => &[
                 "--split",
                 "1",
@@ -49,6 +61,20 @@ impl Profile {
         };
         args.iter().map(|s| (*s).into()).collect()
     }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::PlainSplit => "Split, konum 1. Ek TLS kaydı bölmesi kapalı.",
+            Self::OutOfBand => "Out-of-band, konum 1 ve OOB verisi a. Ek TLS kaydı bölmesi kapalı.",
+            Self::Balanced => "Önceki Dengeli profil; TCP/TLS bölme ve alternatif sıralama.",
+            Self::Split => "Önceki Basit bölme profili; TCP ve TLS kaydını birlikte böler.",
+            Self::Disorder => "Alternatif paket sıralaması ve TLS kaydı bölmesi.",
+        }
+    }
+
+    pub fn command_line(self) -> String {
+        self.args().join(" ")
+    }
 }
 
 pub struct Session {
@@ -59,6 +85,7 @@ pub struct Session {
     pub port: u16,
     pub root: PathBuf,
     pub channel: Channel,
+    diagnostics_cursor: u64,
 }
 
 impl Session {
@@ -180,6 +207,7 @@ impl Session {
             port,
             root,
             channel,
+            diagnostics_cursor: 0,
         };
         local_probe(port)
             .await
@@ -207,8 +235,8 @@ impl Session {
         discord::launch(&self.root, self.channel)
     }
 
-    pub fn diagnostics(&self) -> Vec<String> {
-        self.bridge.recent_diagnostics()
+    pub fn new_diagnostics(&mut self) -> Vec<String> {
+        self.bridge.diagnostics_since(&mut self.diagnostics_cursor)
     }
 }
 
@@ -351,26 +379,6 @@ pub async fn discord_probe(port: u16) -> Result<String> {
     Ok("Discord HTTPS erişimi ByeDPI üzerinden doğrulandı. Gerçek sesli sohbeti Discord'da dene; bu test uygulama yönlendirmesini ölçmez.".into())
 }
 
-pub async fn updater_probe(port: u16) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}"))?)
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    let response = client.get("https://updates.discord.com/").send().await?;
-    // The updater host's root can return 404; it still proves DNS, connection
-    // setup, and TLS certificate verification for the updater's own hostname.
-    ensure!(
-        !response.status().is_server_error(),
-        "Güncelleyici sunucusu HTTP {} döndürdü.",
-        response.status()
-    );
-    Ok(format!(
-        "Güncelleyici HTTPS bağlantısı doğrulandı (HTTP {}; kök adresin 404 dönmesi normaldir).",
-        response.status().as_u16()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,7 +399,19 @@ mod tests {
             "--port".into(),
             port.to_string(),
         ];
-        args.extend(Profile::Balanced.args());
+        let profile = match std::env::var("DISCORD_DPI_TEST_PROFILE").as_deref() {
+            Ok("oob") => Profile::OutOfBand,
+            Ok("balanced") => Profile::Balanced,
+            Ok("split-tls") => Profile::Split,
+            Ok("disorder") => Profile::Disorder,
+            _ => Profile::PlainSplit,
+        };
+        eprintln!(
+            "Live profile: {} ({})",
+            profile.label(),
+            profile.command_line()
+        );
+        args.extend(profile.args());
         let log =
             std::env::temp_dir().join(format!("discorddpi-https-test-{}.log", std::process::id()));
         let _process = ManagedChild::spawn(&executable, &args, cwd, &log).unwrap();
@@ -403,7 +423,10 @@ mod tests {
             "{result:#?}; {:?}",
             bridge.recent_diagnostics()
         );
-        updater_probe(bridge.port).await.unwrap();
+        let update_result = crate::updater::probe(bridge.port, Channel::Stable)
+            .await
+            .unwrap();
+        eprintln!("{}", update_result.message);
         // Reproduce the driver's IP-form CONNECT with intentionally wrong
         // DNS results. TLS SNI must recover both hosts while certificate
         // verification remains enabled.
@@ -427,11 +450,11 @@ mod tests {
             .unwrap();
         assert!(gateway["url"].as_str().unwrap().starts_with("wss://"));
         let updater = client
-            .get("https://updates.discord.com/")
+            .get(crate::updater::manifest_url(Channel::Stable))
             .send()
             .await
             .unwrap();
-        assert!(!updater.status().is_server_error());
+        assert!(updater.status().is_success());
     }
 
     #[tokio::test]
