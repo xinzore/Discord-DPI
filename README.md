@@ -1,5 +1,7 @@
 # Discord DPI
 ![Discord-DPI](https://github.com/xinzore/Discord-DPI/blob/main/Ekran%20g%C3%B6r%C3%BCnt%C3%BCs%C3%BC%202026-11-29%20110758.png)
+## 59 MB ram kullanımı
+![Discord-DPI](https://github.com/xinzore/Discord-DPI/blob/main/Ekran%20g%C3%B6r%C3%BCnt%C3%BCs%C3%BC%202026-11-29%20160105.png)
 Windows 10/11 **x64** için küçük, Türkçe bir Rust masaüstü arayüzü. [ByeDPI](https://github.com/hufrea/byedpi) ile [ProxiFyre](https://github.com/wiresock/proxifyre) bileşenlerini yönetir. Discord'un kurulu uygulama ve güncelleyici süreçlerini TCP/UDP üzerinden yerel SOCKS5 proxy'ye yönlendirir.
 
 **0.2.0:** Sistem tepsisi, kalıcı ayarlar, sadeleştirilmiş Başlangıç / Ayarlar / Tanılama ekranları ve Windows kurulum paketi eklendi. Varsayılan **Uyumluluk (Split 5)** profili ve çalışan ağ parametreleri korunur. Kullanıcı, 0.1.3 sürümünde Superonline bağlantısında Discord erişimini ve sesli görüşmeyi doğruladı. Yeni tepsi ve kurulum davranışlarının Windows kabul kontrolü aşağıdadır.
