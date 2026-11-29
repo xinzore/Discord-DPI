@@ -1,6 +1,9 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param()
+param(
+    [string]$NsisCompiler = '',
+    [switch]$SkipInstaller
+)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
@@ -19,7 +22,29 @@ Copy-Item 'README.md', 'LICENSE', 'THIRD_PARTY.md' $package -Force
 $exeHash = (Get-FileHash -Algorithm SHA256 (Join-Path $package 'discord-dpi.exe')).Hash.ToLowerInvariant()
 Set-Content -LiteralPath (Join-Path $package 'SHA256.txt') -Value "$exeHash  discord-dpi.exe" -Encoding Ascii
 $archive = Join-Path (Get-Location) "dist\discord-dpi-$version-windows-x64.zip"
-Compress-Archive -Path (Join-Path $package '*') -DestinationPath $archive -Force
+$payload = 'discord-dpi.exe', 'README.md', 'LICENSE', 'THIRD_PARTY.md', 'SHA256.txt' |
+    ForEach-Object { Join-Path $package $_ }
+Compress-Archive -Path $payload -DestinationPath $archive -Force
 Copy-Item $archive (Join-Path (Get-Location) 'dist\discord-dpi-windows-x64.zip') -Force
-Get-FileHash -Algorithm SHA256 $archive
-Write-Output "Paket: $archive"
+$artifacts = @($archive)
+if (-not $SkipInstaller) {
+    if (-not $NsisCompiler) {
+        $command = Get-Command makensis.exe -ErrorAction SilentlyContinue
+        if ($command) { $NsisCompiler = $command.Source }
+        else { $NsisCompiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
+    }
+    if (-not (Test-Path -LiteralPath $NsisCompiler)) {
+        throw 'NSIS 3.11+ bulunamadi. NSIS kur veya yalniz ZIP icin -SkipInstaller kullan.'
+    }
+    $setup = Join-Path (Get-Location) "dist\discord-dpi-$version-windows-x64-setup.exe"
+    & $NsisCompiler '/V2' '/WX' "/DAPP_VERSION=$version" "/DPACKAGE_DIR=$package" "/DOUTPUT_FILE=$setup" 'scripts\installer.nsi'
+    if ($LASTEXITCODE -ne 0) { throw 'Kurulum paketi olusturulamadi.' }
+    Copy-Item $setup (Join-Path (Get-Location) 'dist\discord-dpi-windows-x64-setup.exe') -Force
+    $artifacts += $setup
+}
+$lines = $artifacts | ForEach-Object {
+    $hash = (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant()
+    "$hash  $(Split-Path -Leaf $_)"
+}
+$lines | Set-Content -LiteralPath "dist\discord-dpi-$version-SHA256SUMS.txt" -Encoding Ascii
+$artifacts | Write-Output

@@ -19,6 +19,7 @@ pub enum Command {
         root: String,
         channel: Channel,
         profile: Profile,
+        open_discord: bool,
     },
     Launch,
     Test,
@@ -48,12 +49,28 @@ pub struct Backend {
     pub commands: UnboundedSender<Command>,
     pub events: Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+struct UiEvents {
+    sender: Sender<Event>,
+    wake: crate::desktop::Wake,
+}
+
+impl UiEvents {
+    fn send(&self, event: Event) -> Result<(), mpsc::SendError<Event>> {
+        let result = self.sender.send(event);
+        self.wake.repaint();
+        result
+    }
 }
 
 impl Backend {
-    pub fn new(paths: Paths) -> Self {
+    pub fn new(paths: Paths, wake: crate::desktop::Wake) -> Self {
         let (commands, mut receiver) = unbounded_channel();
         let (sender, events) = mpsc::channel();
+        let sender = UiEvents { sender, wake };
+        let (shutdown, mut stopped) = tokio::sync::oneshot::channel();
         let worker = thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -72,10 +89,16 @@ impl Backend {
                 let _ = sender.send(Event::Ready(paths.verify().is_ok()));
                 loop {
                     tokio::select! {
+                        biased;
+                        _ = &mut stopped => break,
                         command = receiver.recv() => {
                             let Some(command) = command else { break; };
                             let _ = sender.send(Event::Busy(true));
-                            let result = handle(command, &paths, &mut session, &sender).await;
+                            let result = tokio::select! {
+                                biased;
+                                _ = &mut stopped => break,
+                                result = handle(command, &paths, &mut session, &sender) => result,
+                            };
                             if let Err(error) = result { let _ = sender.send(Event::Error(format!("{error:#}"))); }
                             let _ = sender.send(Event::Ready(paths.verify().is_ok()));
                             let _ = sender.send(Event::Busy(false));
@@ -100,13 +123,17 @@ impl Backend {
             commands,
             events,
             worker: Some(worker),
+            shutdown: Some(shutdown),
         }
     }
 }
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        // Close the only command sender, then wait for normal process cleanup.
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        // Cancel in-flight work, close our sender, and wait for process cleanup.
         let (replacement, _) = unbounded_channel();
         self.commands = replacement;
         if let Some(worker) = self.worker.take() {
@@ -119,7 +146,7 @@ async fn handle(
     command: Command,
     paths: &Paths,
     session: &mut Option<Session>,
-    events: &Sender<Event>,
+    events: &UiEvents,
 ) -> Result<()> {
     let log = |message: &str| {
         let _ = events.send(Event::Log(message.into()));
@@ -150,6 +177,7 @@ async fn handle(
             root,
             channel,
             profile,
+            open_discord,
         } => {
             anyhow::ensure!(session.is_none(), "Yönlendirme zaten çalışıyor.");
             log("ByeDPI ve yalnızca Discord klasörüne ait TCP/UDP yönlendirmesi başlatılıyor...");
@@ -166,12 +194,14 @@ async fn handle(
             let _ = events.send(Event::Running(true));
             let _ = events.send(Event::Reachable(AccessState::Pending));
             verify_access(session.as_mut().unwrap(), events).await?;
-            if let Some(active) = session.as_ref() {
-                active.launch()?;
+            if open_discord {
+                if let Some(active) = session.as_ref() {
+                    active.launch()?;
+                }
+                log(
+                    "Discord güncelleyici üzerinden açıldı. Ses ve görüntüyü Discord içinde kontrol et.",
+                );
             }
-            log(
-                "Discord güncelleyici üzerinden açıldı. Ses ve görüntüyü Discord içinde kontrol et.",
-            );
         }
         Command::Launch => {
             let active = session
@@ -210,7 +240,7 @@ async fn handle(
     Ok(())
 }
 
-async fn verify_access(session: &mut Session, events: &Sender<Event>) -> Result<()> {
+async fn verify_access(session: &mut Session, events: &UiEvents) -> Result<()> {
     let _ = events.send(Event::Log(
         "API ve güncelleme: manifest ve CDN'den 64 KiB indirme, normal TLS ve TLS 1.2 ile sınanıyor...".into(),
     ));
@@ -259,4 +289,36 @@ async fn verify_access(session: &mut Session, events: &Sender<Event>) -> Result<
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_completes_even_if_a_command_sender_is_still_alive() {
+        let root = std::env::temp_dir().join(format!("discorddpi-shutdown-{}", std::process::id()));
+        let context = eframe::CreationContext::_new_kittest(Default::default());
+        let wake = crate::desktop::Wake::new(&context);
+        let backend = Backend::new(
+            Paths {
+                byedpi: root.join("byedpi"),
+                proxifyre: root.join("proxifyre"),
+                root,
+            },
+            wake,
+        );
+        let sender = backend.commands.clone();
+        backend.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (finished, result) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            drop(backend);
+            finished.send(()).unwrap();
+        });
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .expect("Closing must not depend on all senders disconnecting");
+        assert!(sender.is_closed());
+        worker.join().unwrap();
+    }
 }

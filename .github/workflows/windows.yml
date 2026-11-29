@@ -19,8 +19,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: choco upgrade nsis --yes --no-progress
       - run: ./scripts/build-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: discord-dpi-windows-x64
-          path: dist/discord-dpi-windows-x64.zip
+          path: |
+            dist/discord-dpi-*-windows-x64.zip
+            dist/discord-dpi-*-windows-x64-setup.exe
+            dist/discord-dpi-*-SHA256SUMS.txt
